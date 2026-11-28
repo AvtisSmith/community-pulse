@@ -1,0 +1,7 @@
+**
+!docker/
+!docker/apache.conf
+!public/
+!public/**
+!src/
+!src/**
