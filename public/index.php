@@ -2,50 +2,73 @@
 
 declare(strict_types=1);
 
+use AstraCommunity\Announcements;
+use AstraCommunity\Http;
+use AstraCommunity\Identity;
 use AstraCommunity\Infrastructure\Database;
+use AstraCommunity\Mail\Dashboard;
+
+require dirname(__DIR__) . '/src/bootstrap.php';
 
 $path = explode('?', $_SERVER['REQUEST_URI'] ?? '/', 2)[0];
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+header('X-Content-Type-Options: nosniff');
+header('Referrer-Policy: no-referrer');
+header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'");
 
-if ($path !== '/' && $path !== '/health') {
-    http_response_code(404);
-    header('Content-Type: text/plain; charset=utf-8');
-    if ($method !== 'HEAD') {
-        echo "Страница не найдена.\n";
+if ($path === '/health') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    if ($method !== 'GET' && $method !== 'HEAD') {
+        header('Allow: GET, HEAD', true, 405);
+        echo '{"status":"method_not_allowed"}';
+        return;
     }
-    return;
-}
 
-if ($method !== 'GET' && $method !== 'HEAD') {
-    http_response_code(405);
-    header('Allow: GET, HEAD');
-    header('Content-Type: text/plain; charset=utf-8');
-    echo "Метод запроса не поддерживается.\n";
-    return;
-}
+    try {
+        $db = Database::connect();
+        $database = (int) $db->query('SELECT 1')->fetchColumn() === 1 ? 'ok' : 'unavailable';
+        $schema = (int) $db->query("SELECT COUNT(*) FROM schema_migrations WHERE filename = '004_outbox.sql'")->fetchColumn() === 1;
+    } catch (RuntimeException) {
+        $database ??= 'unavailable';
+        $schema = false;
+    }
 
-if ($path === '/') {
-    header('Content-Type: text/html; charset=utf-8');
+    $ready = $database === 'ok' && $schema;
+    http_response_code($ready ? 200 : 503);
     if ($method === 'GET') {
-        require dirname(__DIR__) . '/src/View/home.php';
+        echo json_encode(['status' => $ready ? 'ok' : 'unavailable', 'database' => $database, 'schema' => $schema ? 'ok' : 'unavailable'], JSON_THROW_ON_ERROR);
     }
     return;
 }
 
-require dirname(__DIR__) . '/src/Infrastructure/Database.php';
+if ($method === 'HEAD') {
+    ob_start(static fn (string $body): string => '');
+    $method = 'GET';
+}
 
 try {
-    $connection = Database::connect();
-    $ready = (int) $connection->query('SELECT 1')->fetchColumn() === 1;
-} catch (RuntimeException) {
-    $ready = false;
-}
+    Http::session();
+    if ($method !== 'GET' && $method !== 'POST') {
+        header('Allow: GET, HEAD, POST');
+        Http::fail(405, 'Метод запроса не поддерживается.');
+    }
+    if ($method === 'POST') {
+        Http::verifyCsrf();
+    }
 
-$status = $ready ? 'ok' : 'unavailable';
-http_response_code($ready ? 200 : 503);
-header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-store');
+    $db = Database::connect();
+    foreach ([new Identity($db), new Announcements($db), new Dashboard($db)] as $controller) {
+        if ($controller->handle($method, $path)) {
+            return;
+        }
+    }
 
-if ($method === 'GET') {
-    echo json_encode(['status' => $status, 'database' => $status], JSON_THROW_ON_ERROR);
+    Http::fail(404, 'Страница не найдена.');
+} catch (PDOException $exception) {
+    error_log('[community] Database operation failed: ' . $exception->getCode());
+    Http::fail(503, 'Сервис временно недоступен. Повторите запрос позже.');
+} catch (Throwable $exception) {
+    error_log('[community] ' . $exception::class . ' in ' . basename($exception->getFile()) . ':' . $exception->getLine());
+    Http::fail(500, 'При обработке запроса возникла ошибка.');
 }

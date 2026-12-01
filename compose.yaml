@@ -1,19 +1,25 @@
 name: astra-community
 
+x-app-service: &app-service
+  image: astra-community-php
+  build: .
+
+x-db-environment: &db-environment
+  DB_HOST: db
+  DB_PORT: "3306"
+  DB_NAME: ${MYSQL_DATABASE:-astra_community}
+  DB_USER: ${MYSQL_USER:-astra_app}
+  DB_PASSWORD: ${MYSQL_PASSWORD:-astra_local_app_only}
+
 services:
   app:
-    build: .
+    <<: *app-service
     ports:
       - "127.0.0.1:${APP_PORT:-8081}:80"
-    environment:
-      DB_HOST: db
-      DB_PORT: "3306"
-      DB_NAME: ${MYSQL_DATABASE:-astra_community}
-      DB_USER: ${MYSQL_USER:-astra_app}
-      DB_PASSWORD: ${MYSQL_PASSWORD:-astra_local_app_only}
+    environment: *db-environment
     depends_on:
-      db:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test:
         - CMD
@@ -25,6 +31,40 @@ services:
       timeout: 3s
       start_period: 10s
       retries: 5
+
+  migrate:
+    <<: *app-service
+    command: ["php", "bin/migrate.php"]
+    environment: *db-environment
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    <<: *app-service
+    command: ["php", "bin/worker.php"]
+    environment:
+      <<: *db-environment
+      APP_URL: ${APP_URL:-http://127.0.0.1:${APP_PORT:-8081}}
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      MAIL_FROM: announcements@astra-community.test
+      MAIL_RETRY_SECONDS: ${MAIL_RETRY_SECONDS:-10}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      mailpit:
+        condition: service_started
+
+  mailpit:
+    image: axllent/mailpit:v1.34.1
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    environment:
+      MP_DATABASE: /data/mailpit.db
+      MP_DISABLE_VERSION_CHECK: "true"
+    volumes:
+      - mailpit_data:/data
 
   db:
     image: mysql:8.4
@@ -49,3 +89,4 @@ services:
 
 volumes:
   db_data:
+  mailpit_data:

@@ -1,7 +1,12 @@
 **
 !docker/
 !docker/apache.conf
+!docker/php.ini
 !public/
 !public/**
 !src/
 !src/**
+!database/
+!database/**
+!bin/
+!bin/**
