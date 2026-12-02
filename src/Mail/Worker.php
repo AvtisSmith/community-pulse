@@ -49,8 +49,10 @@ final class Worker
             $published = (new Announcements($this->db))->publishDue();
             $processed = 0;
             while ($processed < self::BATCH_SIZE && ($job = $this->outbox->claim()) !== null) {
-                $this->deliver($job);
                 $processed++;
+                if (!$this->deliver($job)) {
+                    break;
+                }
             }
             return ['busy' => false, 'published' => $published, 'processed' => $processed, 'recovered' => $recovered];
         } finally {
@@ -69,27 +71,35 @@ final class Worker
         return count($jobs);
     }
 
-    private function deliver(array $job): void
+    /** Returns whether the current batch can continue after this job. */
+    private function deliver(array $job): bool
     {
         $recipient = $this->outbox->recipient($job);
         if ($recipient === null) {
             $this->skip($job);
-            return;
+            return true;
         }
 
         try {
-            $message = $this->message($job, $recipient);
             $messageId = hash('sha256', $job['id'] . '|' . $job['created_at'] . '|' . $recipient['email']);
-            $sent = $this->smtp->send($recipient['email'], $message, $messageId, function () use ($job, $recipient): bool {
-                $current = $this->outbox->recipient($job);
-                return $current !== null && $current['email'] === $recipient['email']
-                    && ($current['category_id'] ?? null) === ($recipient['category_id'] ?? null);
-            });
+            $sent = $this->smtp->send(
+                $recipient['email'],
+                $messageId,
+                fn(): Message => $this->message($job, $recipient),
+                function () use ($job, $recipient): bool {
+                    $current = $this->outbox->recipient($job);
+                    return $current !== null && $current['email'] === $recipient['email']
+                        && ($current['category_id'] ?? null) === ($recipient['category_id'] ?? null);
+                },
+            );
         } catch (SmtpError $exception) {
             $retry = $exception->retryable && (int) $job['attempt_count'] < self::MAX_ATTEMPTS;
+            $reason = $exception->getMessage();
             $this->outbox->finish($job, $retry ? 'queued' : 'failed', $retry ? 'retry_scheduled' : 'failed',
-                $exception->getMessage(), $this->retryDelay((int) $job['attempt_count']));
-            return;
+                $reason, $this->retryDelay((int) $job['attempt_count']));
+
+            // Return to the publication scheduler between attempts when the shared transport is unavailable.
+            return !in_array($reason, ['smtp_connect', 'smtp_read', 'smtp_write', 'smtp_timeout', 'smtp_protocol', 'smtp_response_421'], true);
         }
 
         if ($sent) {
@@ -97,6 +107,7 @@ final class Worker
         } else {
             $this->skip($job);
         }
+        return true;
     }
 
     private function message(array $job, array $recipient): Message

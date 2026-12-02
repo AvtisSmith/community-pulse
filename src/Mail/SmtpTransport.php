@@ -22,13 +22,12 @@ final class SmtpTransport
         }
     }
 
-    public function send(string $to, Message $message, string $messageId, callable $eligible): bool
+    public function send(string $to, string $messageId, callable $prepareMessage, callable $eligible): bool
     {
         if (!self::validAddress($to)) {
             throw new SmtpError('invalid_recipient', false);
         }
 
-        $wire = $message->toSmtp($this->from, $to, $messageId);
         $host = $this->host === '::1' ? '[::1]' : $this->host;
         $socket = @stream_socket_client("tcp://{$host}:{$this->port}", timeout: self::TIMEOUT);
         if ($socket === false) {
@@ -42,6 +41,7 @@ final class SmtpTransport
             $this->command($socket, "MAIL FROM:<{$this->from}>", 250);
             $this->command($socket, "RCPT TO:<{$to}>", 250, 251);
             $this->command($socket, 'DATA', 354);
+            $wire = $prepareMessage()->toSmtp($this->from, $to, $messageId);
             if (!$eligible()) {
                 return false;
             }
@@ -92,7 +92,7 @@ final class SmtpTransport
             if ($line === false) {
                 throw new SmtpError(stream_get_meta_data($socket)['timed_out'] ? 'smtp_timeout' : 'smtp_read');
             }
-            if (preg_match('/\A([2-5][0-5][0-9])([- ])[^\r\n]*\r\n\z/', $line, $match) !== 1) {
+            if (preg_match('/\A([2-5][0-5][0-9])(?:(-)[^\r\n]*| [^\r\n]*)?\r\n\z/', $line, $match) !== 1) {
                 throw new SmtpError('smtp_protocol');
             }
             $code = (int) $match[1];
@@ -100,7 +100,7 @@ final class SmtpTransport
             if ($firstCode !== $code) {
                 throw new SmtpError('smtp_protocol');
             }
-            if ($match[2] === '-') {
+            if (($match[2] ?? '') === '-') {
                 continue;
             }
             stream_set_timeout($socket, self::TIMEOUT);

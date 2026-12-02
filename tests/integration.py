@@ -99,10 +99,19 @@ def main(args):
     guest.request('/src/Http.php', 404)
     guest.request('/health', 405, {})
     guest.request('/register', 403, {'email': address})
+    api_body, api_headers = guest.request('/api/announcements', 200)
+    assert api_headers.get_content_type() == 'application/json' and 'Set-Cookie' not in api_headers
+    assert isinstance(json.loads(api_body)['announcements'], list)
+    head_body, head_headers = guest.request('/api/announcements', 200, method='HEAD')
+    assert head_body == '' and head_headers.get_content_type() == 'application/json'
+    error, allowed = guest.request('/api/announcements', 405, {})
+    assert json.loads(error)['error'] and allowed['Allow'] == 'GET, HEAD'
+    assert json.loads(guest.request('/api/announcements?page=0', 400)[0])['error']
     print('PASS 1 — готовность, HTML, изоляция исходников и CSRF', flush=True)
 
     for client, email in [(player, address), (other, other_address)]:
         client.form('/register', '/register', {'display_name': 'Участник проверки', 'email': email, 'password': password})
+    guest.form('/register', '/register', {'display_name': 'Повтор участника', 'email': address.upper(), 'password': password}, 409)
     player.form('/account', '/account/subscriptions', {'category_ids[]': 1}, 403)
     player.request('/moderator/announcements', 403)
     for client, email in [(player, address), (other, other_address)]:
@@ -115,6 +124,8 @@ def main(args):
 
     moderator.form('/login', '/login', {'email': args.moderator, 'password': 'wrong-password'}, 422)
     moderator.form('/login', '/login', {'email': args.moderator, 'password': args.password})
+    moderator.request('/account', 200, method='HEAD')
+    assert 'Вход выполнен.' in moderator.request('/account', 200)[0]
     title = f'Демо {run}. Разбор обновления'
     announcement_id, fields = announce(moderator, title)
     detail = '/announcements/' + str(announcement_id)
@@ -155,6 +166,8 @@ def main(args):
         return any(int(item['id']) == announcement_id for item in feed['announcements'])
 
     eventually(visible, 'отложенной публикации', timeout=75)
+    scheduled_campaign, _ = moderator.request('/moderator/campaigns/' + str(announcement_id), 200)
+    assert 'не было подписчиков' in scheduled_campaign
     assert all(title not in m['Subject'] for m in message_summaries(mail, address))
     assert all(title not in m['Subject'] for m in message_summaries(mail, other_address))
     player.form('/account', '/logout', {})

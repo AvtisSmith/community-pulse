@@ -93,9 +93,7 @@ final class Announcements
         $posts = array_slice($posts, 0, self::PAGE_SIZE);
 
         if ($asJson) {
-            header('Content-Type: application/json; charset=utf-8');
-            header('Cache-Control: no-store');
-            echo json_encode([
+            Http::json([
                 'announcements' => array_map(static fn (array $post): array => [
                     'id' => (int) $post['id'],
                     'title' => $post['title'],
@@ -105,7 +103,7 @@ final class Announcements
                 ], $posts),
                 'page' => $page,
                 'has_next' => $hasNext,
-            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            ]);
             return;
         }
 
@@ -293,10 +291,7 @@ final class Announcements
             Http::fail($status, $message);
         }
 
-        http_response_code($status);
-        header('Content-Type: application/json; charset=utf-8');
-        header('Cache-Control: no-store');
-        echo json_encode(['error' => $message], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+        Http::json(['error' => $message], $status);
         exit;
     }
 

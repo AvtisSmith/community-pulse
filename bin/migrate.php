@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use AstraCommunity\Infrastructure\Database;
+use AstraCommunity\Infrastructure\SchemaMigrations;
 
 require dirname(__DIR__) . '/src/bootstrap.php';
 
@@ -21,21 +22,10 @@ try {
         applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4');
 
-    $migrations = glob(dirname(__DIR__) . '/database/[0-9][0-9][0-9]_*.sql');
-    if (!$migrations) {
-        throw new RuntimeException('No schema migrations found.');
-    }
-
-    $applied = $database->query('SELECT filename, checksum FROM schema_migrations')->fetchAll(PDO::FETCH_KEY_PAIR);
+    $applied = SchemaMigrations::recorded($database);
     $record = $database->prepare('INSERT INTO schema_migrations (filename, checksum) VALUES (?, ?)');
-    foreach ($migrations as $file) {
-        $name = basename($file);
-        $sql = file_get_contents($file);
-        if ($sql === false) {
-            throw new RuntimeException('Could not read ' . $name);
-        }
-
-        $checksum = hash('sha256', str_replace("\r\n", "\n", $sql));
+    foreach (SchemaMigrations::read() as $name => $sql) {
+        $checksum = hash('sha256', $sql);
         if (isset($applied[$name])) {
             if ($applied[$name] !== $checksum) {
                 throw new RuntimeException('Applied migration was changed: ' . $name);

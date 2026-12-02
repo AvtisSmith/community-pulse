@@ -6,6 +6,7 @@ use AstraCommunity\Announcements;
 use AstraCommunity\Http;
 use AstraCommunity\Identity;
 use AstraCommunity\Infrastructure\Database;
+use AstraCommunity\Infrastructure\SchemaMigrations;
 use AstraCommunity\Mail\Dashboard;
 
 require dirname(__DIR__) . '/src/bootstrap.php';
@@ -17,34 +18,48 @@ header('Referrer-Policy: no-referrer');
 header("Content-Security-Policy: default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'");
 
 if ($path === '/health') {
-    header('Content-Type: application/json; charset=utf-8');
-    header('Cache-Control: no-store');
     if ($method !== 'GET' && $method !== 'HEAD') {
-        header('Allow: GET, HEAD', true, 405);
-        echo '{"status":"method_not_allowed"}';
+        header('Allow: GET, HEAD');
+        Http::json(['status' => 'method_not_allowed'], 405);
         return;
     }
 
     try {
         $db = Database::connect();
         $database = (int) $db->query('SELECT 1')->fetchColumn() === 1 ? 'ok' : 'unavailable';
-        $schema = (int) $db->query("SELECT COUNT(*) FROM schema_migrations WHERE filename = '004_outbox.sql'")->fetchColumn() === 1;
+        $schema = SchemaMigrations::ready($db);
     } catch (RuntimeException) {
         $database ??= 'unavailable';
         $schema = false;
     }
 
     $ready = $database === 'ok' && $schema;
-    http_response_code($ready ? 200 : 503);
-    if ($method === 'GET') {
-        echo json_encode(['status' => $ready ? 'ok' : 'unavailable', 'database' => $database, 'schema' => $schema ? 'ok' : 'unavailable'], JSON_THROW_ON_ERROR);
-    }
+    Http::json(['status' => $ready ? 'ok' : 'unavailable', 'database' => $database, 'schema' => $schema ? 'ok' : 'unavailable'], $ready ? 200 : 503);
     return;
 }
 
 if ($method === 'HEAD') {
     ob_start(static fn (string $body): string => '');
     $method = 'GET';
+}
+
+if ($path === '/api/announcements') {
+    if ($method !== 'GET') {
+        header('Allow: GET, HEAD');
+        Http::json(['error' => 'Этот метод не поддерживается.'], 405);
+        return;
+    }
+
+    try {
+        (new Announcements(Database::connect()))->handle($method, $path);
+    } catch (PDOException $exception) {
+        error_log('[community] Feed database operation failed: ' . $exception->getCode());
+        Http::json(['error' => 'Сервис временно недоступен. Повторите запрос позже.'], 503);
+    } catch (Throwable $exception) {
+        error_log('[community] ' . $exception::class . ' in ' . basename($exception->getFile()) . ':' . $exception->getLine());
+        Http::json(['error' => 'При обработке запроса возникла ошибка.'], 500);
+    }
+    return;
 }
 
 try {
@@ -58,7 +73,9 @@ try {
     }
 
     $db = Database::connect();
-    foreach ([new Identity($db), new Announcements($db), new Dashboard($db)] as $controller) {
+    $identity = new Identity($db);
+    $identity->refreshSession();
+    foreach ([$identity, new Announcements($db), new Dashboard($db)] as $controller) {
         if ($controller->handle($method, $path)) {
             return;
         }

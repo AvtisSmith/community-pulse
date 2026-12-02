@@ -8,6 +8,7 @@ use AstraCommunity\Identity\Credentials;
 use AstraCommunity\Mail\Outbox;
 use PDO;
 use PDOException;
+use RuntimeException;
 use Throwable;
 
 final class Identity
@@ -28,6 +29,25 @@ final class Identity
 
     public function __construct(private readonly PDO $db)
     {
+    }
+
+    public function refreshSession(): void
+    {
+        $user = Http::user();
+        if ($user === null) {
+            return;
+        }
+
+        $query = $this->db->prepare('SELECT id, display_name, email, role FROM users WHERE id = ?');
+        $query->execute([$user['id']]);
+        $account = $query->fetch();
+        if ($account === false) {
+            unset($_SESSION['user']);
+            return;
+        }
+
+        $account['id'] = (int) $account['id'];
+        $_SESSION['user'] = $account;
     }
 
     public function handle(string $method, string $path): bool
@@ -180,7 +200,9 @@ final class Identity
 
     private function startSession(int $id, string $name, string $email, string $role): void
     {
-        session_regenerate_id(true);
+        if (!session_regenerate_id(true)) {
+            throw new RuntimeException('Could not renew the session ID.');
+        }
         $_SESSION = ['user' => ['id' => $id, 'display_name' => $name, 'email' => $email, 'role' => $role]];
     }
 

@@ -14,8 +14,11 @@ x-db-environment: &db-environment
 services:
   app:
     <<: *app-service
+    restart: unless-stopped
     ports:
       - "127.0.0.1:${APP_PORT:-8081}:80"
+    volumes:
+      - app_sessions:/var/lib/astra-community
     environment: *db-environment
     depends_on:
       migrate:
@@ -42,6 +45,7 @@ services:
 
   worker:
     <<: *app-service
+    restart: unless-stopped
     command: ["php", "bin/worker.php"]
     environment:
       <<: *db-environment
@@ -58,6 +62,7 @@ services:
 
   mailpit:
     image: axllent/mailpit:v1.34.1
+    restart: unless-stopped
     ports:
       - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
     environment:
@@ -68,6 +73,7 @@ services:
 
   db:
     image: mysql:8.4
+    restart: unless-stopped
     environment:
       MYSQL_DATABASE: ${MYSQL_DATABASE:-astra_community}
       MYSQL_USER: ${MYSQL_USER:-astra_app}
@@ -88,5 +94,6 @@ services:
       retries: 12
 
 volumes:
+  app_sessions:
   db_data:
   mailpit_data:

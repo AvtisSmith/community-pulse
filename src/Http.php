@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace AstraCommunity;
 
+use RuntimeException;
 use Throwable;
 
 final class Http
@@ -13,13 +14,16 @@ final class Http
         ini_set('session.use_strict_mode', '1');
         ini_set('session.use_only_cookies', '1');
         session_name('community_session');
-        session_start([
+        $started = session_start([
             'cookie_lifetime' => 0,
             'cookie_path' => '/',
             'cookie_httponly' => true,
             'cookie_samesite' => 'Lax',
-            'cookie_secure' => ($_SERVER['HTTPS'] ?? 'off') !== 'off',
+            'cookie_secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
         ]);
+        if (!$started) {
+            throw new RuntimeException('Session storage is unavailable.');
+        }
     }
 
     public static function csrf(): string
@@ -49,6 +53,16 @@ final class Http
     public static function user(): ?array
     {
         return $_SESSION['user'] ?? null;
+    }
+
+    public static function json(array $data, int $status = 200): void
+    {
+        http_response_code($status);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'HEAD') {
+            echo json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        }
     }
 
     public static function requireUser(): array
@@ -89,7 +103,9 @@ final class Http
         header('Content-Type: text/html; charset=utf-8');
         header('Cache-Control: no-store');
         $flash = $_SESSION['flash'] ?? null;
-        unset($_SESSION['flash']);
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'HEAD') {
+            unset($_SESSION['flash']);
+        }
         $viewer = self::user();
 
         ob_start();
